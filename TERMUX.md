@@ -5,7 +5,9 @@ Traduce un juego Ren'Py de Android (APK) al español desde Termux, usando el tra
 
 ## Requisitos
 
-- `python3`, `ollama` con un modelo de traducción, `zipalign`, `apksigner`, `keytool`, `adb` (para instalar)
+- `python3`, `zipalign`, `apksigner`, `keytool`, `adb` (para instalar)
+- Una clave de la API de Gemini (gratis en https://aistudio.google.com/apikey), guardada en `.env`
+- `ollama` con un modelo de traducción, solo si quieres traducir sin conexión (opcional)
 - `grun` (corre el SDK de Ren'Py arm dentro de Termux)
 - Dos SDK de Ren'Py arm en `~/renpy-test/`:
   - `renpy-8.6.2-sdkarm`: motor del traductor (variable `RENPY_SDK`)
@@ -19,10 +21,12 @@ Traduce un juego Ren'Py de Android (APK) al español desde Termux, usando el tra
 
 1. Sacar el juego de la APK (carpeta con `game/`):
    `python3 -c "import sys; sys.path.insert(0,'android'); from apk_a_juego import desde_apk; desde_apk('juego.apk','/ruta/juego')"`
-2. Arrancar Ollama: `ollama serve &`
-3. Traducir con el traductor original:
-   `python3 -u traducir.py todo /ruta/juego --modelo hy-mt2-1.8b-q4 --sin-imagenes`
+2. Crear el archivo `.env` junto a `traducir.py` (está en `.gitignore`, no se sube):
+   `GEMINI_API_KEY=tu_clave`
+3. Traducir con el traductor original, usando la API:
+   `TRADUCTOR=gemini TRAD_LOTE=60 GEMINI_PARALELO=2 python3 -u traducir.py todo /ruta/juego --sin-imagenes`
    Deja la copia traducida en `trabajo/<juego>`. Si se corta, repite el comando: reanuda desde la memoria.
+   Para traducir sin conexión: `ollama serve &` y quitar `TRADUCTOR`, con `--modelo hy-mt2-1.8b-q4`.
 4. Armar la APK:
    `python3 android/construir_apk.py juego.apk trabajo/<juego> juego-es.apk`
 5. Instalar: `adb install -r juego-es.apk` y, si la versión no cambió, `adb shell pm clear <paquete>`
@@ -32,8 +36,9 @@ Traduce un juego Ren'Py de Android (APK) al español desde Termux, usando el tra
 
 - `traductor/motores/renpy.py`: si el juego no trae el motor de Windows, usa el SDK arm con `grun`
   (`android/motor_termux.sh`).
-- `traductor/ia.py`: 4 hilos y contexto 2048 (con más Ollama se cae), reintento con reinicio del
-  servidor, tiempo de espera de 180 s. Cliente `Google` opcional (`TRADUCTOR=google`).
+- `traductor/ia.py`: clientes `Gemini` (principal) y `Claude` por API, con lotes en paralelo y reintento
+  ante el límite de peticiones. En Ollama, 4 hilos y contexto 2048, reinicio del servidor y espera de 180 s.
+  Cliente `Google` opcional (`TRADUCTOR=google`).
 - `traducir.py`: omite el acceso directo de Windows si no hay PowerShell.
 
 ## Lo que aprendimos (errores que ya pasaron)

@@ -22,6 +22,19 @@ import filecmp
 import json
 import os
 import subprocess
+
+def _cargar_env(ruta=None):
+    ruta = ruta or os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
+    if os.path.exists(ruta):
+        for linea in open(ruta, encoding="utf-8"):
+            linea = linea.strip()
+            if linea and not linea.startswith("#") and "=" in linea:
+                k, v = linea.split("=", 1)
+                os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
+
+
+_cargar_env()
+
 import sys
 import tempfile
 import time
@@ -110,7 +123,7 @@ def cmd_glosario(a):
         print("  %s = %s" % (clave, nombre))
 
 
-def _traducir_json(ruta_json, ruta_g, cliente, lote=24, limite=None, archivo=None,
+def _traducir_json(ruta_json, ruta_g, cliente, lote=int(os.environ.get("TRAD_LOTE", 24)), limite=None, archivo=None,
                    solo_revisar=False, rehacer=False):
     """Traduce un JSON con el núcleo (autoguardado tras cada lote). Devuelve el resumen."""
     datos = formato.cargar(ruta_json)
@@ -547,8 +560,11 @@ def _acceso_directo(juego, nombre):
           ".CreateShortcut((Join-Path $d $env:TJ_NOMBRE)); $s.TargetPath=$env:TJ_EXE; "
           "$s.WorkingDirectory=$env:TJ_DIR; $s.Save(); Join-Path $d $env:TJ_NOMBRE")
     entorno = dict(os.environ, TJ_NOMBRE=limpio + " (ES).lnk", TJ_EXE=exe, TJ_DIR=juego)
-    r = subprocess.run(["powershell", "-NoProfile", "-Command", ps], env=entorno,
-                       capture_output=True, text=True)
+    try:
+        r = subprocess.run(["powershell", "-NoProfile", "-Command", ps], env=entorno,
+                           capture_output=True, text=True)
+    except FileNotFoundError:   # Termux: no hay PowerShell, no se crea el acceso directo
+        return None
     return r.stdout.strip() if r.returncode == 0 else None
 
 
@@ -601,7 +617,14 @@ def cmd_todo(a):
         return 1
     print("Ren'Py")
 
-    cliente = ia.Ollama(modelo=a.modelo, origen=a.origen)
+    if os.environ.get("TRADUCTOR") == "gemini":   # API de Gemini (clave en .env): rápido y en paralelo
+        cliente = ia.Gemini(origen=a.origen)
+    elif os.environ.get("TRADUCTOR") == "claude":   # API de Claude en la nube: muy rápido, en paralelo
+        cliente = ia.Claude(origen=a.origen)
+    elif os.environ.get("TRADUCTOR") == "google":   # Termux: traducción automática (Google), sin Ollama
+        cliente = ia.Google(origen=a.origen)
+    else:
+        cliente = ia.Ollama(modelo=a.modelo, origen=a.origen)
     error = cliente.comprobar()
     if error:   # antes de copiar nada: sin IA no hay traducción
         print(error)

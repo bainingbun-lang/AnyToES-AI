@@ -589,6 +589,13 @@ def motor_del_juego(juego):
                          "py3-windows-i686", "py2-windows-i686", "windows-i686")]
     pythons = [p for p in pythons if os.path.exists(p)]
     if not lanzadores or not pythons:
+        # Termux: el motor es el SDK arm de Ren'Py (corre con grun); ver android/motor_termux.sh
+        sdk = os.environ.get("RENPY_SDK", os.path.expanduser("~/renpy-test/renpy-8.6.2-sdkarm"))
+        wrapper = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+                               "android", "motor_termux.sh")
+        if os.path.isfile(os.path.join(sdk, "renpy.py")) and os.path.isfile(wrapper):
+            os.environ["RENPY_SDK"] = sdk
+            return wrapper, os.path.join(sdk, "renpy.py")
         return None
     return pythons[0], os.path.join(juego, lanzadores[0])
 

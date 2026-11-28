@@ -25,6 +25,26 @@ SISTEMA_TERMINOS = """Eres un traductor profesional de videojuegos del {origen} 
 MODELO = "gemma4:e4b-it-qat"
 
 
+def _reiniciar_ollama():
+    """Termux: arranca `ollama serve` si no responde y espera a que conteste."""
+    import subprocess, time
+    try:
+        urllib.request.urlopen("http://127.0.0.1:11434/api/tags", timeout=5).read()
+        time.sleep(3)
+        return
+    except OSError:
+        pass
+    subprocess.Popen(["ollama", "serve"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     start_new_session=True)
+    for _ in range(60):
+        time.sleep(2)
+        try:
+            urllib.request.urlopen("http://127.0.0.1:11434/api/tags", timeout=5).read()
+            return
+        except OSError:
+            pass
+
+
 class Ollama:
     def __init__(self, modelo=MODELO, url="http://127.0.0.1:11434", origen="inglés"):
         self.modelo = modelo
@@ -58,13 +78,22 @@ class Ollama:
             "think": False,
             # num_ctx 4096: un lote de 24 usa ~1500 tokens; menos memoria = más rápido.
             # keep_alive: el modelo queda cargado entre lotes y pasos (recargarlo cuesta ~7 s).
-            "options": {"temperature": 0.2, "seed": semilla, "num_ctx": 4096},
+            "options": {"temperature": 0.2, "seed": semilla, "num_ctx": 2048, "num_thread": 4},  # Termux: 4 hilos y ctx 2048 (con más el servidor muere)
             "keep_alive": "30m",
         }).encode("utf-8")
         req = urllib.request.Request(self.url + "/api/chat", data=cuerpo,
                                      headers={"Content-Type": "application/json"})
-        with urllib.request.urlopen(req, timeout=600) as r:
-            datos = json.loads(r.read().decode("utf-8"))
+        for intento in range(4):   # Termux: el servidor de Ollama se cae; lo reinicia y reintenta
+            try:
+                with urllib.request.urlopen(req, timeout=180) as r:
+                    datos = json.loads(r.read().decode("utf-8"))
+                break
+            except OSError:
+                if intento == 3:
+                    raise
+                _reiniciar_ollama()
+                req = urllib.request.Request(self.url + "/api/chat", data=cuerpo,
+                                             headers={"Content-Type": "application/json"})
         # Métricas de Ollama (para medir velocidad): tokens y nanosegundos.
         self.ultimo = {k: datos.get(k, 0) for k in ("load_duration", "prompt_eval_count",
                        "prompt_eval_duration", "eval_count", "eval_duration", "total_duration")}
@@ -138,3 +167,112 @@ class Ollama:
                     {"role": "user", "content": "\n\n".join(partes)}]
         respuesta = json.loads(self._chat(mensajes, esquema, semilla))
         return {i: t for i, t in respuesta.items() if i in ids and isinstance(t, str)}
+
+
+class Google(Ollama):
+    """Traductor automático (Google vía deep-translator). Sin Ollama: mucho más rápido;
+    el texto sale del teléfono hacia Google. Se activa con TRADUCTOR=google."""
+
+    def __init__(self, origen="inglés", **_):
+        super().__init__(modelo="google", origen=origen)
+
+    def comprobar(self):
+        return None
+
+    def traducir_terminos(self, terminos):
+        from deep_translator import GoogleTranslator
+        t = GoogleTranslator(source="en", target="es")
+        return {k: (t.translate(k) or k) for k, _ in terminos}
+
+    def traducir_lote(self, lineas, glosario_txt, contexto=None, semilla=1):
+        from deep_translator import GoogleTranslator
+        t = GoogleTranslator(source="en", target="es")
+        con_texto = [l for l in lineas if l["texto"].strip()]
+        if not con_texto:
+            return {}
+        salida = t.translate_batch([l["texto"] for l in con_texto])
+        return {l["id"]: (s or "") for l, s in zip(con_texto, salida)}
+
+
+class Claude(Ollama):
+    """Traduce con la API de Claude (nube): rápido y en paralelo. El texto del juego sale del equipo.
+    Clave en ANTHROPIC_API_KEY o en el archivo ~/.anytoes_clave. Modelo: CLAUDE_MODELO (por defecto
+    claude-haiku-5-5). Lotes a la vez: CLAUDE_PARALELO (por defecto 16)."""
+
+    def __init__(self, origen="inglés", **_):
+        super().__init__(modelo=os.environ.get("CLAUDE_MODELO", "claude-haiku-5-5"), origen=origen)
+        self.paralelo = int(os.environ.get("CLAUDE_PARALELO", 16))
+        clave = os.environ.get("ANTHROPIC_API_KEY")
+        if not clave:
+            ruta = os.path.expanduser("~/.anytoes_clave")
+            clave = open(ruta).read().strip() if os.path.exists(ruta) else ""
+        self.clave = clave
+
+    def comprobar(self):
+        return None if self.clave else "Falta la clave: ANTHROPIC_API_KEY o el archivo ~/.anytoes_clave"
+
+    def _chat(self, mensajes, esquema, semilla=1):
+        import time
+        sistema = "\n".join(m["content"] for m in mensajes if m["role"] == "system")
+        resto = [m for m in mensajes if m["role"] != "system"]
+        cuerpo = json.dumps({"model": self.modelo, "max_tokens": 8000, "temperature": 0.2,
+                             "system": sistema + "\nResponde SOLO con el objeto JSON pedido, sin texto extra.",
+                             "messages": resto}).encode("utf-8")
+        for intento in range(5):
+            req = urllib.request.Request("https://api.anthropic.com/v1/messages", data=cuerpo, headers={
+                "content-type": "application/json", "x-api-key": self.clave, "anthropic-version": "2023-06-01"})
+            try:
+                with urllib.request.urlopen(req, timeout=120) as r:
+                    datos = json.loads(r.read().decode("utf-8"))
+                break
+            except urllib.error.HTTPError as e:
+                if e.code in (429, 500, 502, 503, 529) and intento < 4:
+                    time.sleep(2 * (intento + 1))
+                    continue
+                raise
+        texto = "".join(b.get("text", "") for b in datos.get("content", []))
+        i, j = texto.find("{"), texto.rfind("}")
+        self.ultimo = {}
+        return texto[i:j + 1] if i >= 0 and j > i else texto
+
+
+class Gemini(Ollama):
+    """Traduce con la API de Gemini (nube). La clave va en GEMINI_API_KEY (archivo .env, no en el código).
+    Modelo: GEMINI_MODELO (por defecto gemini-flash-lite-latest). Lotes a la vez: GEMINI_PARALELO (por defecto 4:
+    el plan gratis limita las peticiones por minuto; ante un 429 reintenta con espera)."""
+
+    def __init__(self, origen="inglés", **_):
+        super().__init__(modelo=os.environ.get("GEMINI_MODELO", "gemini-flash-lite-latest"), origen=origen)
+        self.paralelo = int(os.environ.get("GEMINI_PARALELO", 4))
+        self.clave = os.environ.get("GEMINI_API_KEY", "")
+
+    def comprobar(self):
+        return None if self.clave else "Falta GEMINI_API_KEY (ponla en el archivo .env)"
+
+    def _chat(self, mensajes, esquema, semilla=1):
+        import time
+        sistema = "\n".join(m["content"] for m in mensajes if m["role"] == "system")
+        usuario = "\n\n".join(m["content"] for m in mensajes if m["role"] != "system")
+        cuerpo = json.dumps({
+            "systemInstruction": {"parts": [{"text": sistema}]},
+            "contents": [{"role": "user", "parts": [{"text": usuario}]}],
+            "generationConfig": {"temperature": 0.2, "responseMimeType": "application/json"},
+        }).encode("utf-8")
+        url = "https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent" % self.modelo
+        cabeceras = {"content-type": "application/json", "x-goog-api-key": self.clave}
+        for intento in range(6):
+            req = urllib.request.Request(url, data=cuerpo, headers=cabeceras)
+            try:
+                with urllib.request.urlopen(req, timeout=120) as r:
+                    datos = json.loads(r.read().decode("utf-8"))
+                break
+            except urllib.error.HTTPError as e:
+                if e.code in (429, 500, 503) and intento < 5:
+                    time.sleep(15 * (intento + 1))
+                    continue
+                raise
+        texto = "".join(p.get("text", "") for c in datos.get("candidates", [])[:1]
+                        for p in c.get("content", {}).get("parts", []))
+        self.ultimo = {}
+        i, j = texto.find("{"), texto.rfind("}")
+        return texto[i:j + 1] if i >= 0 and j > i else texto

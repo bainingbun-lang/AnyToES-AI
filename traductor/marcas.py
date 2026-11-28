@@ -85,9 +85,14 @@ def proteger(texto):
     return CODIGO.sub(cambiar, texto), codigos
 
 
+NEGATIVA = re.compile(r"no puedo traducir|no se puede traducir|como (un )?modelo de lenguaje|lo siento, pero no puedo|traducir este texto al español", re.I)
+
+
 def validar(traducido, codigos, opcionales=()):
     """Devuelve None si las marcas están completas y en orden; si no, el motivo.
     `opcionales`: marcas que pueden faltar (nunca repetirse ni cambiar de orden)."""
+    if NEGATIVA.search(traducido):   # el modelo se negó a traducir: la línea queda en el idioma original
+        return "la IA se negó a traducir"
     encontradas = [int(n) for n in MARCA.findall(traducido)]
     esperadas = list(range(len(codigos)))
     if len(set(encontradas)) != len(encontradas) or not set(encontradas) <= set(esperadas):

@@ -19,3 +19,11 @@ imagenes*.json
 imagenes_propuestas/
 *.xlsx
 ~$*
+
+# Claves de API (nunca al repositorio)
+.env
+
+# Firma de prueba y restos de generacion
+android/debug.keystore
+graphify-out/
+*.apk

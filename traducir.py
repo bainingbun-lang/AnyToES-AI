@@ -676,7 +676,9 @@ def cmd_todo(a):
     sacados, solo_compilados = renpy.desempacar_scripts(copia)
     print("Sacados del .rpa: %d" % sacados)
     tl = renpy.carpeta_tl(copia, a.idioma)
-    falta_tl = not os.path.isdir(renpy.carpeta_plantilla(copia, a.idioma)) and not os.path.isdir(tl)
+    # Un tl/<idioma> sin ningún .rpy (solo .rpyc del motor, p. ej. el que trae el APK) no es una plantilla.
+    tl_con_rpy = os.path.isdir(tl) and any(f.endswith(".rpy") for _, _, fs in os.walk(tl) for f in fs)
+    falta_tl = not os.path.isdir(renpy.carpeta_plantilla(copia, a.idioma)) and not tl_con_rpy
     descompilados = []
     if solo_compilados and falta_tl:
         # El motor solo genera tl/ para scripts .rpy: se decompilan con unrpyc solo para eso.
